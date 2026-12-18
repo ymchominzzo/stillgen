@@ -1,0 +1,12 @@
+frame(width=1024, height=576)
+field subject: "a crowned knight" count=1 kind=living
+field action: "blocking a diagonal cut at the middle of the blade" motion=dynamic
+field setting: "a wooden bridge over misty peaks"
+field style: "cinematic photographic"
+field lighting: "cold rim light from the left, warm fill"
+object knight at(0.3, 0.5, 1.0) size=0.3 depth=front
+object mecha at(0.75, 0.55, 1.2) size=0.6 depth=mid
+light key at(0.2, 0.8) role=key
+light fill at(0.8, 0.6) role=fill
+palette steel=#8A94A6:0.6 mist=#D8DEE6:0.3 ember=#C93A2E:0.1
+intent exaggeration=declared means=form

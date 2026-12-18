@@ -1,0 +1,222 @@
+# stillgen
+
+단일 이미지 생성 전용 층. stillframe 명세와 실제 생성 사이에 비어 있던
+소비자/생산자를 채운다: 스타일 추출·부여, 캐릭터 고정, 스켈레톤 조건,
+명세→프롬프트 컴파일, canvaslint 선언 export, framecheck 검수 spec export.
+
+stillgen은 이미지를 생성하지 않고 모델을 호출하지 않는다. 선언을
+생성 **요청**으로 바꾸는 층이며, 모델이 그 요청을 따르는지는 이 층의
+판정 범위 밖이다. 그 보장을 주장하는 문구는 어디에도 없다.
+
+## 파이프라인 위치
+
+| 층 | 역할 | 입력 → 출력 |
+|---|---|---|
+| stillframe | 이미지 명세 엔진 | 선언 → 5필드·오브제·광원·팔레트 명세 판정 |
+| **stillgen** (이 레포) | 단일 이미지 생성 층 | 명세 + 스타일/캐릭터/골격 선언 → 생성 요청 + canvaslint 선언 + framecheck spec |
+| canvaslint | 선언 lint | 컴파일된 선언 + 재현 메타데이터 검사 |
+| (생성 모델) | 실제 생성 | 외부 도구. 이 레포에 없음 |
+| framecheck | 생성 후 픽셀 검수 | 결과 이미지 vs 선언 팔레트·치수·마스크 측정 |
+
+이전 구조의 구멍: stillframe 명세를 프롬프트로 바꾸는 생산자가 없고,
+canvaslint는 검사할 선언의 생산자가 없으며, 캐릭터 고정·골격 조건·
+스타일이 갈 곳이 없었다. stillgen이 그 접착을 선언 구조로 만든다.
+사람이 손으로 옮기던 지점은 아래 "사람 접착"에 명시한다.
+
+## 기능
+
+### 스타일 추출·부여 (`extract_style` / `apply_style`)
+
+이미지 위키 기준. 추출은 증거 태그를 달고 온다
+(`measured`/`declared`/`model_estimate`/`human_interpretation`/
+`hypothesis`/`prompt_intent`).
+
+- 픽셀 샘플 → 양자화 팔레트(색 분포 **측정**). 스타일 정체성은
+  측정되지 않으며, `style_text`는 선언/사람 해석 태그로만 남는다.
+- 선언 팔레트·스타일 문구 → 프로필로 보존.
+- 부여는 `replace`(덮어씀)와 `fill`(빈 곳만) 두 모드. 선언값을
+  덮거나 버리는 모든 경우는 `unsupported`에 손실로 기록된다.
+  조용히 지워지는 선언은 없다.
+
+### 캐릭터 고정 (`validate_character_lock`)
+
+`character_id` + 불변 조건(`invariants`) + 역할·우선순위가 선언된
+레퍼런스(`identity`/`style`/`pose`/`composition`/`product`) +
+금지 변경(`forbidden_changes`). 불변 조건이 없으면 잠그는 게 없는
+것으로 error, 레퍼런스 우선순위 중복·누락도 error다(컴파일 순서가
+모델 재량이 되면 안 되므로). 동일인물 판정 자체는 하지 않는다 —
+선언 완전성까지만이다. 금지 변경은 negative 문구로만 나가며,
+프롬프트가 강제할 수 없다는 손실이 기록된다.
+
+### 스켈레톤 조건 (`validate_skeleton`)
+
+관절(정규화 프레임 좌표 0..1, y 위쪽 — stillframe 오브제와 같은
+규약)·뼈대 간선·접촉 관절·뼈 비율·조건 강도를 선언 판정한다.
+프레임 밖 관절, 선언 안 된 관절을 가리키는 간선/접촉은 error.
+뼈 비율 허용오차 25%와 기본 강도 0.8은 **가정값**이며 결과에
+그렇게 표기된다. 조건 구조는 생성 도구가 소비하는 형태로 export
+되며, 조건을 지원하지 않는 도구에서는 통째로 버려진다는 손실이
+컴파일 기록에 남는다. 우리 골격이 모델 내부로 들어가는 구조가
+아니다 — 조건 입력으로 건네는 것까지가 이 층이다.
+
+### 명세→프롬프트 컴파일 (`compile_request`)
+
+5필드는 원문 그대로, 오브제 좌표는 3×3 위치 문구로, 팔레트 share는
+구간 문구로 번역한다. 수치 선언을 그대로 던지면 소실되므로 시각
+언어로 바꾸고, 양자화·부분·탈락은 전부 `unsupported`
+(`quantized`/`partial`/`dropped`)에 기록한다. choreo
+`prompt_compile`과 같은 개념이다.
+
+### 연결 export
+
+- `to_canvaslint_text(spec, request, metadata)` — canvaslint가
+  lint하는 라벨 선언(5필드, negative, model/seed/sampler/steps/
+  guidance, width/height, condition_conflict, trace_id,
+  skill_packs). 없는 메타데이터는 지어내지 않고 비워서 내보내며,
+  canvaslint가 누락으로 보고한다.
+- `to_framecheck_spec(spec, trace_id)` — framecheck가 생성 후
+  측정할 canonical 팔레트(`[{name?, hex, share, colorspace}]`)와
+  선언 치수. hex 없는 이름만 팔레트는 측정 불가라 `unsupported`
+  기록과 함께 제외된다.
+
+### 추적 (`trace_id`, `content_hash`, `skill_packs`)
+
+trace/1: `beat:>shot:>dsl:>frame:>check:` 순서의 안정 ID로 단계를
+잇는다. 줄 번호는 연결 키가 아니다. `content_hash`는 canvaslint와
+같은 정규화(공백 축소 후 sha256 앞 12 hex)라 여기서 export한 선언이
+canvaslint에서도 같은 해시를 낸다(아래 실측). 재현 메타데이터에는
+모델·시드와 함께 스킬 팩 커밋 해시(`repo@<40자리 hex>`)를 남긴다.
+
+알려진 갭: canvaslint의 알려진 팩 목록에 아직 `stillgen`이 없어
+`skill_packs_unknown` warning이 뜬다(2026-12-18 실측). canvaslint
+쪽 목록 갱신이 필요한 항목이며, warning이라 통과를 막지는 않는다.
+
+## 실행
+
+```sh
+python3 test_stillgen.py   # 테스트 (외부 의존성 없음)
+```
+
+```python
+import stillgen as sg
+
+spec = sg.parse_spec(open("examples/example.sf").read())
+profile = sg.extract_style({"pixels": [(200, 30, 30)] * 60
+                                     + [(30, 30, 200)] * 40,
+                            "style_text": "woodcut print"})
+spec = sg.apply_style(spec, profile, mode="fill")
+lock = {"character_id": "knight-1",
+        "invariants": ["gold crown", "red glowing sword only"],
+        "references": [{"role": "identity",
+                        "ref": "sheet-knight.png", "priority": 1}],
+        "forbidden_changes": ["extra fingers"]}
+skeleton = {"joints": {"shoulder": [0.3, 0.7], "wrist": [0.5, 0.6]},
+            "edges": [["shoulder", "wrist"]], "contacts": ["wrist"]}
+tid = "beat:duel>shot:contact>dsl:knight-v1"
+req = sg.compile_request(spec, character_lock=lock,
+                         skeleton=skeleton, negative=["blurry"],
+                         trace_id=tid)
+decl = sg.to_canvaslint_text(spec, req,
+                             {"model": "example-model", "seed": 42,
+                              "sampler": "euler_a", "steps": 30,
+                              "guidance": 7.5,
+                              "condition_conflict": "none"})
+fc_spec = sg.to_framecheck_spec(spec, trace_id=tid)
+verdict = sg.validate_request(spec, character_lock=lock,
+                              skeleton=skeleton, trace_id=tid)
+```
+
+## 판정 목록
+
+전부 verdict/1 (`{schema, tool, passed, lint[], errors, warnings}` +
+도구별 추가 필드). severity는 SARIF 2.1.0 어휘
+(`error|warning|note|none`)만 쓴다.
+
+| 규칙 | 심각도 | 내용 |
+|---|---|---|
+| `character_id` / `invariants` | error | 고정 앵커·불변 조건 부재 |
+| `reference_roles` / `reference_priority` | error | 레퍼런스 역할 미선언, 우선순위 누락·중복 |
+| `forbidden_changes` | warning | 금지 변경 미선언 (드리프트 경계 없음) |
+| `evidence_tag` | error | 알 수 없는 증거 태그 |
+| `joints_present` / `joints_in_frame` | error | 관절 부재, 프레임 밖·형식 오류 |
+| `edges_resolve` / `contacts_resolve` | error | 선언 안 된 관절 참조 |
+| `edges_nonzero` / `bone_ratio` | warning | 길이 0 뼈, 선언 비율 vs 기하 불일치 (허용오차 가정값) |
+| `condition_strength` | error | 강도 범위 밖 (기본 0.8은 가정값) |
+| `field_*` | error | 5필드 누락 |
+| `trace_id` | warning/error | 누락은 warning, 형식 오류는 error |
+| `skill_packs` | warning/error | 누락은 warning, `repo@<40-hex>` 형식 오류는 error |
+
+## 한계 (정직한 상한)
+
+- **생성 준수는 보장·측정하지 않는다.** 통과는 "요청 선언이 완전하고
+  자기일관적이다"까지다. 캐릭터가 실제로 고정되는지, 골격 조건이
+  지켜지는지, 스타일이 입혀지는지는 생성 후 framecheck 측정 가능한
+  부분 + 사람 눈 구간이다.
+- 스타일 추출의 측정 부분은 색 분포뿐이다. 양식·분위기·상징은
+  선언/사람 해석 태그로 기록 분리까지만 가능하고, 분류기 라벨은
+  양식의 정의가 아니다.
+- 골격 조건은 조건 입력을 받는 도구에서만 의미가 있다. 프롬프트
+  전용 도구에서는 좌표가 문구로 양자화되며 그 손실이 기록된다.
+- 임계값(뼈 비율 허용오차, 기본 조건 강도, share 구간 경계)은
+  가정값이다. 실제 생성 결과로 보정된 값이 아니다.
+
+### 사람 접착 지점
+
+아래는 자동 파이프라인이 아니라 사람이 결정하는 지점이다.
+
+1. 어떤 레퍼런스가 정체성인지, 불변 조건이 무엇인지 선언.
+2. 스타일 프로필의 `style_text` 문구와 증거 태그 판정.
+3. 골격 관절 배치와 접촉 지정 (프리비즈에서 가져올지 손으로 찍을지).
+4. canvaslint warning 수용 여부, framecheck `human_review` 판정,
+   재생성 여부와 수정량 결정. 검출→재생성은 자동 루프가 아니다.
+
+## 테스트 실측
+
+2026-12-18 로컬 실행: `python3 test_stillgen.py` → **37/37 passed,
+ALL PASS**. 포함: DSL 파싱·미지원 줄 수집, 픽셀 팔레트 측정 share,
+fill/replace 부여와 손실 기록·입력 불변, 캐릭터 고정 통과/실패
+(불변 조건 부재, 우선순위 중복), 골격 통과/실패(프레임 밖 관절,
+댕글링 간선), 컴파일 조각·negative 승계·조건/레퍼런스 export·손실
+기록·trace 통과, canvaslint/framecheck export, 이름만 팔레트 제외
+기록, trace 형식·순서, content_hash 재포맷 안정성, 전체 요청 판정.
+
+연결 실측 (같은 날, 로컬 레포끼리): `examples/example.sf` →
+stillgen 컴파일 → `to_canvaslint_text` → canvaslint `lint_text`
+**passed, error 0** (warning은 `skill_packs_unknown` 1건, 위 갭
+참조). `content_hash` 양쪽 일치 (`cffd15fac230`).
+`to_framecheck_spec`은 canonical 팔레트 3색 + 치수 1024×576 +
+trace_id를 냈다.
+
+## 공통 스키마 (verdict/1)
+
+stillframe·canvaslint·framecheck·choreo와 같은 판정 스키마를 쓴다.
+
+```json
+{"schema": "verdict/1", "tool": "stillgen", "passed": true,
+ "lint": [{"rule": "invariants", "ok": true, "severity": "error",
+           "detail": "2 invariant(s) locked"}],
+ "errors": [], "warnings": []}
+```
+
+- `lint[]` 항목: `{rule, ok, severity, detail}`. severity는 SARIF
+  2.1.0 `level` 어휘만 쓰며 `warn`은 출력하지 않는다.
+- 팔레트 canonical: `[{name?, hex: "#RRGGBB", share, colorspace}]`,
+  CSS Color 4 hex(sRGB). 색공간은 이름 문자열 선언이며 모르면
+  `unknown`을 명시하고 추측하지 않는다.
+- trace/1 ID와 skill_packs 해시 규약은 canvaslint README와 동일하다.
+
+근거 출처:
+
+- severity 어휘: SARIF 2.1.0 `level` — https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html
+- 판정 객체 형태: MCP `outputSchema` + `structuredContent` — https://modelcontextprotocol.io/specification/2025-06-18/server/tools
+- 팔레트 hex: CSS Color 4 — https://www.w3.org/TR/css-color-4/#hex-notation
+- 증거 상태 태그·5필드·조건 역할 분리는 사용자 이미지 위키
+  (image-prompt-wiki 백업, 2026-12-18 분석) 기준이며, 위키 원본은
+  이 레포에 포함되지 않는다.
+
+## License
+
+PolyForm Noncommercial 1.0.0. 전문은 [`LICENSE`](LICENSE) 참조.
+
+Commercial use is permitted only with a K-Prompt purchase receipt and prior written permission from the copyright holder.
+상업 이용은 k-prompt 구매 영수증이 있고 저작권자 서면 허가를 받은 경우에만 가능하다.
