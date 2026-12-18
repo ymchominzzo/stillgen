@@ -442,7 +442,8 @@ def _share_band(share):
 
 
 def compile_request(spec, character_lock=None, skeleton=None,
-                    negative=None, trace_id=None, vector_body=None):
+                    negative=None, trace_id=None, vector_body=None,
+                    extraction=None, rearrange_ops=None):
     """Compile a parsed spec (+ lock/skeleton) into a generation request.
 
     Output: {schema, prompt_fragments, negative, conditions,
@@ -505,6 +506,28 @@ def compile_request(spec, character_lock=None, skeleton=None,
         frags, vb_losses = _vb.compile_vector_fragments(vector_body)
         fragments.extend(frags)
         losses.extend(vb_losses)
+    if extraction is not None:
+        # Wiki method: extract skeleton from the reference record,
+        # rearrange it, then feed the skeleton condition. Explicit
+        # skeleton/vector_body still win; override is recorded.
+        import skeleton_extract as _se
+        derived, ex_losses = _se.extract_skeleton(extraction)
+        if rearrange_ops:
+            derived, re_losses = _se.rearrange(derived, rearrange_ops)
+            ex_losses.extend(re_losses)
+        if skeleton is None and vector_body is None:
+            skeleton = derived
+        else:
+            ex_losses.append({"source": "extraction",
+                              "value": "%d joints" % len(derived["joints"]),
+                              "reason": "explicit skeleton/vector_body "
+                                        "declared; extracted skeleton "
+                                        "not used as the condition",
+                              "loss": "partial"})
+        frags, cf_losses = _se.compile_extraction_fragments(extraction)
+        fragments.extend(frags)
+        losses.extend(ex_losses)
+        losses.extend(cf_losses)
     references, conditions = [], []
     if character_lock:
         fragments.append("캐릭터 고정: %s"
@@ -652,7 +675,8 @@ def to_framecheck_spec(spec, trace_id=None):
 
 
 def validate_request(spec, character_lock=None, skeleton=None,
-                     trace_id=None, skill_packs=None, vector_body=None):
+                     trace_id=None, skill_packs=None, vector_body=None,
+                     extraction=None):
     """Whole-request declaration judgement. verdict/1.
 
     Combines field completeness, lock/skeleton verdicts, trace/1
@@ -680,6 +704,12 @@ def validate_request(spec, character_lock=None, skeleton=None,
             # it is judged here too, not just the declaration.
             lint.extend(validate_skeleton(
                 _vb.to_skeleton(vector_body))["lint"])
+    if extraction is not None:
+        import skeleton_extract as _se
+        lint.extend(_se.validate_extraction(extraction)["lint"])
+        if skeleton is None and vector_body is None:
+            derived, _ = _se.extract_skeleton(extraction)
+            lint.extend(validate_skeleton(derived)["lint"])
     lint.append(_lint("trace_id", validate_trace_id(trace_id),
                       "warning" if not trace_id else "error",
                       "trace_id %s" % trace_id if trace_id

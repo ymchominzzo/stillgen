@@ -3,7 +3,8 @@
 단일 이미지 생성 전용 층. stillframe 명세와 실제 생성 사이에 비어 있던
 소비자/생산자를 채운다: 스타일 추출·부여, 캐릭터 고정, 스켈레톤 조건,
 명세→프롬프트 컴파일, canvaslint 선언 export, framecheck 검수 spec export.
-인체 변형 생성용 벡터 층(`vector_body`)도 포함한다.
+인체 변형 생성용 벡터 층(`vector_body`)과, 이미지 위키 라이브러리의
+본체인 스켈레톤 기준 추출·재배열 층(`skeleton_extract`)도 포함한다.
 
 stillgen은 이미지를 생성하지 않고 모델을 호출하지 않는다. 선언을
 생성 **요청**으로 바꾸는 층이며, 모델이 그 요청을 따르는지는 이 층의
@@ -88,6 +89,37 @@ stillgen 안으로 가져온 층이다(레포가 달라 import가 아니라 규�
 생성 도구가 골격 조건·변형 필드·면 패치를 따르는지는 보장·측정하지
 않는다.
 
+### 스켈레톤 추출·재배열 (`skeleton_extract`)
+
+이미지 위키 라이브러리(pose-calendar·BioMotion·인간 표현형 규격)의
+본체 방식이다. 포즈를 선언하는 게 아니라 레퍼런스 레코드에서
+스켈레톤을 **추출**하고 새 대상/프레임에 **재배열**한다.
+
+- **추출 레코드**: `morphology_group × view_family × pose_phase`
+  캘린더 셀(체형 6군·뷰·국면 6종), 랜드마크별 가시성
+  (`visible`/`estimated`/`occluded`/`not_observed` — 가려진 관절은
+  기록만 하고 좌표를 지어내지 않으며, 관측으로 위장하면 error),
+  접촉·지지, 증거(원문 라벨 vs 큐레이터 추론 분리), 신뢰도, 권리
+  (원본 미디어/주석/제어맵 분리 기록). 체형별 코어 스키마(관절·뼈·
+  중심선)는 위키 설계 제안이며 검증된 표준이 아니다.
+- **추출**: visible/estimated만 관절이 되고 occluded는 제외+손실
+  기록. 스키마 뼈는 양끝이 추출됐을 때만 남는다.
+- **조건맵 층**: 실루엣 bbox → 핵심 관절/중심선 → 지지·접촉 순의
+  최소 조건 층(위키 순서). 맵 이미지를 렌더하지는 않는다.
+- **재배열**: mirror(피사체 좌우 스왑+`mirrored` 기록), place(새
+  프레임 박스에 균일 스케일 배치), retarget(뼈 비율 스케일로 다른
+  몸에 이식), facet overlay(몸 구조+활동+전통/학교+구성 요소,
+  원문 용어 보존). 모든 연산이 버린 것을 손실로 기록한다.
+- **연결**: `to_vector_body`가 추출 스켈레톤을 뼈 벡터 선언으로
+  바꿔 FK가 추출 좌표를 재현하고, `compile_request(...,
+  extraction=record, rearrange_ops=...)` /
+  `validate_request(..., extraction=record)`가 추출→재배열→
+  스켈레톤 조건으로 소비한다. 국면·뷰·접촉은 시각 언어 조각이 된다.
+
+한계: 픽셀에서 포즈 추정을 실행하지 않는다(주석 레코드 소비).
+키포인트 스키마가 있어도 생성 모델이 그 의미를 이해한다는 보장은
+없다 — 추정/조건맵/모델 지원은 별개 단계다(BioMotion).
+
 ### 명세→프롬프트 컴파일 (`compile_request`)
 
 5필드는 원문 그대로, 오브제 좌표는 3×3 위치 문구로, 팔레트 share는
@@ -125,6 +157,7 @@ canvaslint에서도 같은 해시를 낸다(아래 실측). 재현 메타데이�
 ```sh
 python3 test_stillgen.py   # 테스트 (외부 의존성 없음)
 python3 test_vector_body.py
+python3 test_skeleton_extract.py
 ```
 
 ```python
@@ -177,6 +210,10 @@ verdict = sg.validate_request(spec, character_lock=lock,
 | `contact_meets` | warning | 접촉 쌍 거리 > 허용오차 0.03 (가정값) |
 | `face_resolves` / `face_nondegenerate` | error/warning | 면 미해결, u∥v 퇴화 면 |
 | `deform_magnitude` | warning | 최대 변위 > 0.15 (가정값) |
+| `morphology_group` / `view_family` / `pose_phase` | error | 캘린더 셀 미선언·미지 값 |
+| `landmark_visibility` / `occluded_not_invented` | error | 가시성 미기록, 가려진 관절 좌표 발명 |
+| `core_coverage` | warning | 체형 코어 관절 미주석 (기록된 공백) |
+| `contact_support` / `evidence_separated` / `rights_recorded` / `confidence` | warning | 접촉·증거·권리·신뢰도 미기록 |
 | `field_*` | error | 5필드 누락 |
 | `trace_id` | warning/error | 누락은 warning, 형식 오류는 error |
 | `skill_packs` | warning/error | 누락은 warning, `repo@<40-hex>` 형식 오류는 error |
@@ -208,10 +245,13 @@ verdict = sg.validate_request(spec, character_lock=lock,
 ## 테스트 실측
 
 2026-12-18 로컬 실행: `python3 test_stillgen.py` → **37/37 passed,
-ALL PASS**. `python3 test_vector_body.py` → **22/22 passed, ALL PASS**
+ALL PASS**. `python3 test_vector_body.py
+python3 test_skeleton_extract.py` → **22/22 passed, ALL PASS**
 (FK=체인 벡터합, 변형 필드 중심/밖, 면 면적·퇴화, 순환 실패, 접촉
 미달 warning, 파생 스켈레톤의 stillgen 판정 통과, 컴파일·전체 요청
-연결 포함). 포함: DSL 파싱·미지원 줄 수집, 픽셀 팔레트 측정 share,
+연결 포함). `python3 test_skeleton_extract.py` → **24/24 passed,
+ALL PASS** (캘린더 셀, 가려진 관절 발명 error·제외, 조건맵 층 순서,
+mirror/place/retarget/facet 재배열, 추출→벡터 FK 재현, 컴파일 연결). 포함: DSL 파싱·미지원 줄 수집, 픽셀 팔레트 측정 share,
 fill/replace 부여와 손실 기록·입력 불변, 캐릭터 고정 통과/실패
 (불변 조건 부재, 우선순위 중복), 골격 통과/실패(프레임 밖 관절,
 댕글링 간선), 컴파일 조각·negative 승계·조건/레퍼런스 export·손실
