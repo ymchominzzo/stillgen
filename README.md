@@ -3,6 +3,7 @@
 단일 이미지 생성 전용 층. stillframe 명세와 실제 생성 사이에 비어 있던
 소비자/생산자를 채운다: 스타일 추출·부여, 캐릭터 고정, 스켈레톤 조건,
 명세→프롬프트 컴파일, canvaslint 선언 export, framecheck 검수 spec export.
+인체 변형 생성용 벡터 층(`vector_body`)도 포함한다.
 
 stillgen은 이미지를 생성하지 않고 모델을 호출하지 않는다. 선언을
 생성 **요청**으로 바꾸는 층이며, 모델이 그 요청을 따르는지는 이 층의
@@ -59,6 +60,34 @@ canvaslint는 검사할 선언의 생산자가 없으며, 캐릭터 고정·골�
 컴파일 기록에 남는다. 우리 골격이 모델 내부로 들어가는 구조가
 아니다 — 조건 입력으로 건네는 것까지가 이 층이다.
 
+### 벡터 인체 변형 (`vector_body`)
+
+골격도 변형도 면도 벡터합이라는 choreo `steel_parallel` 규약을
+stillgen 안으로 가져온 층이다(레포가 달라 import가 아니라 규약 재사용).
+
+- **골격 벡터합**: 관절 위치 = root + 체인 뼈 오프셋 벡터합.
+  트리 깊이별 레벨 배치(FK)로 계산하고, 체인 합 참조형과 일치함을
+  테스트로 검증한다.
+- **변형 필드**: 변위 = 가중 필드 벡터합
+  (`max(0, 1-dist/radius)**falloff`). 눌림·늘어남·굽힘은 선언
+  벡터 선택일 뿐 코드 경로가 갈리지 않는다.
+- **면 벡터**: 몸통 패치는 origin + u/v span 쿼드, 면적은 2D
+  cross. 관절 앵커 형태(`origin_joint`/`u_joint`/`v_joint`)는
+  골격을 따라간다. u∥v 퇴화 면은 숨기지 않고 보고한다.
+- **비율·접촉 조건**: 뼈 비율(가장 긴 뼈 대비, scale-free)과
+  접촉 쌍 거리를 선언 판정한다. 접촉 허용오차 0.03, 최대 변위
+  0.15, 비율 허용오차 25%는 **가정값**이다.
+- **연결**: `to_skeleton(decl)`이 벡터 선언을 기존 스켈레톤 조건
+  dict로 생산하고(뼈 비율 키는 `parent-joint`로 변환),
+  `compile_request(..., vector_body=decl)` / `validate_request(...,
+  vector_body=decl)`가 이를 소비한다. 명시 스켈레톤이 있으면 그쪽이
+  이기고, 파생본을 안 쓴 사실이 손실로 기록된다. 비율·변형·접촉은
+  시각 언어 조각으로 번역되며 양자화 손실이 `unsupported`에 남는다.
+
+한계: 2D 정규화 프레임뿐이다. 깊이·가림·실제 3D 비율은 이 층 밖이며,
+생성 도구가 골격 조건·변형 필드·면 패치를 따르는지는 보장·측정하지
+않는다.
+
 ### 명세→프롬프트 컴파일 (`compile_request`)
 
 5필드는 원문 그대로, 오브제 좌표는 3×3 위치 문구로, 팔레트 share는
@@ -95,6 +124,7 @@ canvaslint에서도 같은 해시를 낸다(아래 실측). 재현 메타데이�
 
 ```sh
 python3 test_stillgen.py   # 테스트 (외부 의존성 없음)
+python3 test_vector_body.py
 ```
 
 ```python
@@ -142,6 +172,11 @@ verdict = sg.validate_request(spec, character_lock=lock,
 | `edges_resolve` / `contacts_resolve` | error | 선언 안 된 관절 참조 |
 | `edges_nonzero` / `bone_ratio` | warning | 길이 0 뼈, 선언 비율 vs 기하 불일치 (허용오차 가정값) |
 | `condition_strength` | error | 강도 범위 밖 (기본 0.8은 가정값) |
+| `chain_resolves` / `joints_in_frame` | error | 벡터 체인 순환·미해결, FK+변형 후 프레임 밖 관절 |
+| `bones_nonzero` / `bone_ratio` | warning | 길이 0 뼈 벡터, 선언 비율 vs 뼈 벡터 기하 불일치 (가정값) |
+| `contact_meets` | warning | 접촉 쌍 거리 > 허용오차 0.03 (가정값) |
+| `face_resolves` / `face_nondegenerate` | error/warning | 면 미해결, u∥v 퇴화 면 |
+| `deform_magnitude` | warning | 최대 변위 > 0.15 (가정값) |
 | `field_*` | error | 5필드 누락 |
 | `trace_id` | warning/error | 누락은 warning, 형식 오류는 error |
 | `skill_packs` | warning/error | 누락은 warning, `repo@<40-hex>` 형식 오류는 error |
@@ -173,7 +208,10 @@ verdict = sg.validate_request(spec, character_lock=lock,
 ## 테스트 실측
 
 2026-12-18 로컬 실행: `python3 test_stillgen.py` → **37/37 passed,
-ALL PASS**. 포함: DSL 파싱·미지원 줄 수집, 픽셀 팔레트 측정 share,
+ALL PASS**. `python3 test_vector_body.py` → **22/22 passed, ALL PASS**
+(FK=체인 벡터합, 변형 필드 중심/밖, 면 면적·퇴화, 순환 실패, 접촉
+미달 warning, 파생 스켈레톤의 stillgen 판정 통과, 컴파일·전체 요청
+연결 포함). 포함: DSL 파싱·미지원 줄 수집, 픽셀 팔레트 측정 share,
 fill/replace 부여와 손실 기록·입력 불변, 캐릭터 고정 통과/실패
 (불변 조건 부재, 우선순위 중복), 골격 통과/실패(프레임 밖 관절,
 댕글링 간선), 컴파일 조각·negative 승계·조건/레퍼런스 export·손실

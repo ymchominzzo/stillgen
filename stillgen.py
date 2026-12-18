@@ -8,6 +8,8 @@ and pixels):
     stillgen    THIS layer: style extract/apply, character lock,
                 skeleton condition, spec -> prompt compile,
                 canvaslint declaration export, framecheck spec export
+                (+ vector_body: bone-vector FK, deformation fields
+                and surface faces producing the skeleton condition)
     canvaslint  declaration lint of the compiled prompt + metadata
     (model)     actual image generation — external, not in this repo
     framecheck  post-generation pixel inspection
@@ -440,7 +442,7 @@ def _share_band(share):
 
 
 def compile_request(spec, character_lock=None, skeleton=None,
-                    negative=None, trace_id=None):
+                    negative=None, trace_id=None, vector_body=None):
     """Compile a parsed spec (+ lock/skeleton) into a generation request.
 
     Output: {schema, prompt_fragments, negative, conditions,
@@ -485,6 +487,24 @@ def compile_request(spec, character_lock=None, skeleton=None,
                                  "measurement, not prompt wording"
                                  % p["share"],
                        "loss": "quantized"})
+    if vector_body is not None:
+        # Vector declaration is the producer; the skeleton condition
+        # stays the consumer. An explicit skeleton wins over the
+        # derived one, and the override is recorded, not silent.
+        import vector_body as _vb
+        derived = _vb.to_skeleton(vector_body)
+        if skeleton is None:
+            skeleton = derived
+        else:
+            losses.append({"source": "vector_body",
+                           "value": "%d joints" % len(derived["joints"]),
+                           "reason": "explicit skeleton declared; "
+                                     "vector-derived skeleton not used "
+                                     "as the condition",
+                           "loss": "partial"})
+        frags, vb_losses = _vb.compile_vector_fragments(vector_body)
+        fragments.extend(frags)
+        losses.extend(vb_losses)
     references, conditions = [], []
     if character_lock:
         fragments.append("캐릭터 고정: %s"
@@ -632,7 +652,7 @@ def to_framecheck_spec(spec, trace_id=None):
 
 
 def validate_request(spec, character_lock=None, skeleton=None,
-                     trace_id=None, skill_packs=None):
+                     trace_id=None, skill_packs=None, vector_body=None):
     """Whole-request declaration judgement. verdict/1.
 
     Combines field completeness, lock/skeleton verdicts, trace/1
@@ -652,6 +672,14 @@ def validate_request(spec, character_lock=None, skeleton=None,
     if skeleton is not None:
         sub = validate_skeleton(skeleton)
         lint.extend(sub["lint"])
+    if vector_body is not None:
+        import vector_body as _vb
+        lint.extend(_vb.validate_vector_body(vector_body)["lint"])
+        if skeleton is None:
+            # The derived skeleton is what compile will export, so
+            # it is judged here too, not just the declaration.
+            lint.extend(validate_skeleton(
+                _vb.to_skeleton(vector_body))["lint"])
     lint.append(_lint("trace_id", validate_trace_id(trace_id),
                       "warning" if not trace_id else "error",
                       "trace_id %s" % trace_id if trace_id
