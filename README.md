@@ -3,8 +3,9 @@
 단일 이미지 생성 전용 층. stillframe 명세와 실제 생성 사이에 비어 있던
 소비자/생산자를 채운다: 스타일 추출·부여, 캐릭터 고정, 스켈레톤 조건,
 명세→프롬프트 컴파일, canvaslint 선언 export, framecheck 검수 spec export.
-인체 변형 생성용 벡터 층(`vector_body`)과, 이미지 위키 라이브러리의
-본체인 스켈레톤 기준 추출·재배열 층(`skeleton_extract`)도 포함한다.
+인체 변형 생성용 벡터 층(`vector_body`), 이미지 위키 라이브러리의
+본체인 스켈레톤 기준 추출·재배열 층(`skeleton_extract`), 그리고 실사
+영화 프로젝트 전용 opt-in 광학·질감 프리셋(`live_action`)도 포함한다.
 
 stillgen은 이미지를 생성하지 않고 모델을 호출하지 않는다. 선언을
 생성 **요청**으로 바꾸는 층이며, 모델이 그 요청을 따르는지는 이 층의
@@ -39,6 +40,83 @@ canvaslint는 검사할 선언의 생산자가 없으며, 캐릭터 고정·골�
 - 부여는 `replace`(덮어씀)와 `fill`(빈 곳만) 두 모드. 선언값을
   덮거나 버리는 모든 경우는 `unsupported`에 손실로 기록된다.
   조용히 지워지는 선언은 없다.
+
+### 실사 영화 질감 프리셋 (`live_action` — Live-Action Cinema, opt-in)
+
+**실사(live-action) 영화 프로젝트 전용, opt-in 프리셋이다.** 〈그래도 안녕〉·
+《경계》 같은 2.5D 일러스트/애니메이션 프로젝트에는 적용하지 않는다 — 모공·
+필름 그레인·국소 과노출이 깔끔한 그림체를 지저분하게 만든다. `opt_in=True`
+없이는 컴파일·적용을 거부하고(`refused: "opt_in_required"`),
+`validate_live_action`은 `project_style`이 `live_action`이 아니면(2.5D·애니·
+일러스트 등) `live_action_scope` 오류로 막는다.
+
+역할 분담: 이 모듈은 **렌즈·광학 결함·질감·독립 색상표**를 맡고,
+**24fps+180° 셔터·모션 블러·초점 거리 공간 관계·물리 무게감**은 `directingskill`
+`live-action-cinema` 스킬이 맡는다.
+
+- **장비명 대신 결상 효과 서술 원칙** — `Cinematic, 8K, Ultra realistic` 같은
+  형용사 나열이나 장비명만 던지지 않는다. 장비 이름은 그 장비가 만드는 시각적
+  결과를 펼치는 인덱스다.
+
+  | 장비명 | 프롬프트에 쓸 결상 효과 |
+  |---|---|
+  | ARRI Alexa Mini LF | 자연스러운 피부색과 부드러운 하이라이트 롤오프 |
+  | Cooke Panchro/i Classic | 따뜻하고 부드러운 레트로 영화 질감 |
+  | Black Pro-Mist 1/8 또는 1/4 | 하이라이트와 가장자리의 자연스러운 확산·부드러움 |
+  | Kodak Vision3 | 따뜻한 피부와 깊은 그림자의 영화 필름 색 응답 |
+
+  기본 광학 결상 효과: 부드러운 하이라이트 롤오프 · 자연스러운 하이라이트
+  확산 · 섬세하고 유기적인 필름 그레인 · 미세한 광학 수차 · 절제된 디지털
+  선명도 · 국소적인 자연스러운 과노출 · 실제 촬영 시스템의 미세한 광학 결함
+  보존. 모르는 장비명은 이름만 내보내지 않고 `unsupported`에 `partial`로
+  기록한다(효과 서술을 손으로 보태야 함).
+- **실사 피부·재질 질감** — 매끄러운 플라스틱 한 겹 금지. 모공·솜털·미세한
+  색 차이·자연스러운 부표면 산란(SSS)이 읽히는 피부를 서술한다(기본 네거티브:
+  `plastic skin`, `waxy single-layer skin`, `beauty-filter smooth skin`,
+  `over-sharpened digital crispness`).
+- **에셋 4분리 & 독립 색상표(Color Palette)** — 참고 자료마다 고정하는 역할을
+  하나씩 나눈다.
+  - `face_identity` — 인물 얼굴 에셋: 정체성 고정
+  - `body_proportion` — 전신 에셋: 체형·비율 고정
+  - `scene_structure` — 장면 에셋: 공간 구조 고정
+  - `color_palette` — 색상표 에셋: 주조색(`dominant`)·보조색(`secondary`)·
+    그림자색(`shadow`)·하이라이트색(`highlight`)을 분리 규정해 샷 간 색감 통일
+- **재사용 프리셋 블록** — `PROMPT_BLOCK_KO` / `PROMPT_BLOCK_EN`:
+
+  > ARRI Alexa Mini LF에 Cooke Panchro/i Classic 영화 렌즈를 조합해 촬영한
+  > 것을 모사한다. 50mm 초점 거리, T2.8 조리개, 1/8 Black Pro-Mist 블랙
+  > 소프트 필터, 24fps, 180° 셔터 각도, Kodak Vision3 필름 색감. 부드러운
+  > 하이라이트 롤오프, 자연스러운 하이라이트 확산, 섬세하고 유기적인 필름
+  > 그레인, 실제 대기 원근, 절제된 디지털 선명도, 자연스러운 피부 질감(모공·
+  > 솜털·미세한 색 차이·자연스러운 부표면 산란), 물리 법칙에 부합하는 빛의
+  > 반사와 모션 블러, 실제 촬영 시스템의 미세한 광학 결함을 보존한다.
+
+  `compile_live_action_preset(opt_in=True)`는 장비별 결상효과 문장 + 광학
+  결상 효과 + 피부·재질 문장을 `fragments`로, 위 블록을 `prompt_block`으로
+  낸다. `apply_live_action_preset(spec, mode="fill"|"append"|"replace",
+  opt_in=True)`는 `style` 필드에 블록을 넣고(선언 보존·덮어쓰기는 `apply_style`
+  과 같은 손실 기록), `live_action` 표식이 `compile_request` 출력까지 따라간다.
+
+```python
+import stillgen as sg
+import live_action as la
+
+spec = sg.parse_spec(open("examples/example.sf").read())
+spec = la.apply_live_action_preset(spec, mode="replace", opt_in=True)
+decl = {"preset": "live-action-cinema", "opt_in": True,
+        "project_style": "live_action",
+        "equipment": ["ARRI Alexa Mini LF", "Cooke Panchro/i Classic",
+                      "Black Pro-Mist 1/8", "Kodak Vision3"],
+        "assets": {
+            "face_identity": {"ref": "face.png"},
+            "body_proportion": {"ref": "body.png"},
+            "scene_structure": {"ref": "scene.png"},
+            "color_palette": {"ref": "grade.png", "slots": {
+                "dominant": "#1E2A38", "secondary": "#C98A3A",
+                "shadow": "#0B0F14", "highlight": "#E8D9B8"}}}}
+verdict = la.validate_live_action(decl)
+req = sg.compile_request(spec, negative=["blurry"])
+```
 
 ### 캐릭터 고정 (`validate_character_lock`)
 
@@ -158,6 +236,7 @@ canvaslint에서도 같은 해시를 낸다(아래 실측). 재현 메타데이�
 python3 test_stillgen.py   # 테스트 (외부 의존성 없음)
 python3 test_vector_body.py
 python3 test_skeleton_extract.py
+python3 test_live_action.py
 ```
 
 ```python
@@ -217,6 +296,11 @@ verdict = sg.validate_request(spec, character_lock=lock,
 | `field_*` | error | 5필드 누락 |
 | `trace_id` | warning/error | 누락은 warning, 형식 오류는 error |
 | `skill_packs` | warning/error | 누락은 warning, `repo@<40-hex>` 형식 오류는 error |
+| `live_action_preset` / `live_action_opt_in` | error | 프리셋 ID 불일치, `opt_in` 미선언 |
+| `live_action_scope` | error | `project_style`이 `live_action`이 아님 — 2.5D 일러스트·애니메이션 혼용 차단 |
+| `live_action_equipment_known` | warning | 효과 서술로 펼 수 없는 장비명 |
+| `live_action_asset_roles` | error | 얼굴·전신·장면·색상표 에셋 4역할(또는 `ref`) 누락 |
+| `live_action_palette_slots` / `live_action_palette_hex` | error | 주조·보조·그림자·하이라이트 색 슬롯 누락, `#RRGGBB` 형식 오류 |
 
 ## 한계 (정직한 상한)
 
@@ -243,6 +327,13 @@ verdict = sg.validate_request(spec, character_lock=lock,
    재생성 여부와 수정량 결정. 검출→재생성은 자동 루프가 아니다.
 
 ## 테스트 실측
+
+2026-12-21 로컬 실행: `python3 test_live_action.py` → **45/45 passed, ALL PASS**
+(opt-in 거부, 장비명→결상 효과 확장·미지 장비 partial 기록, 광학 결상 효과·
+피부 모공·SSS 문장, 4에셋 역할·4색 슬롯·hex 검증, 2.5D/anime 스코프 차단,
+fill/append/replace 적용과 손실 기록·입력 불변, `compile_request` 표식 전달
+포함). 기존 테스트 유지: `test_stillgen.py` 37/37 · `test_vector_body.py`
+22/22 · `test_skeleton_extract.py` 24/24, ALL PASS.
 
 2026-12-18 로컬 실행: `python3 test_stillgen.py` → **37/37 passed,
 ALL PASS**. `python3 test_vector_body.py

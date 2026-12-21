@@ -573,6 +573,8 @@ def compile_request(spec, character_lock=None, skeleton=None,
            "prompt_fragments": fragments, "negative": neg,
            "conditions": conditions, "references": references,
            "unsupported": losses}
+    if spec.get("live_action"):
+        out["live_action"] = dict(spec["live_action"])
     if trace_id is not None:
         out["trace_id"] = trace_id
     return out
