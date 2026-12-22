@@ -575,6 +575,8 @@ def compile_request(spec, character_lock=None, skeleton=None,
            "unsupported": losses}
     if spec.get("live_action"):
         out["live_action"] = dict(spec["live_action"])
+    if spec.get("style_distill"):
+        out["style_distill"] = dict(spec["style_distill"])
     if trace_id is not None:
         out["trace_id"] = trace_id
     return out

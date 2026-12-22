@@ -4,8 +4,9 @@
 소비자/생산자를 채운다: 스타일 추출·부여, 캐릭터 고정, 스켈레톤 조건,
 명세→프롬프트 컴파일, canvaslint 선언 export, framecheck 검수 spec export.
 인체 변형 생성용 벡터 층(`vector_body`), 이미지 위키 라이브러리의
-본체인 스켈레톤 기준 추출·재배열 층(`skeleton_extract`), 그리고 실사
-영화 프로젝트 전용 opt-in 광학·질감 프리셋(`live_action`)도 포함한다.
+본체인 스켈레톤 기준 추출·재배열 층(`skeleton_extract`), 실사
+영화 프로젝트 전용 opt-in 광학·질감 프리셋(`live_action`), 일러스트·2.5D
+표현 층 스타일 분리 모듈(`style_distill`)도 포함한다.
 
 stillgen은 이미지를 생성하지 않고 모델을 호출하지 않는다. 선언을
 생성 **요청**으로 바꾸는 층이며, 모델이 그 요청을 따르는지는 이 층의
@@ -116,6 +117,53 @@ decl = {"preset": "live-action-cinema", "opt_in": True,
                 "shadow": "#0B0F14", "highlight": "#E8D9B8"}}}}
 verdict = la.validate_live_action(decl)
 req = sg.compile_request(spec, negative=["blurry"])
+```
+
+### 일러스트·2.5D 스타일 분리 (`style_distill`)
+
+`live_action`과 대칭인 표현 층(L5) 전용 모듈. 이미지 위키의 `현실 장면 층`
+(L2–L4)과 `예술 표현 층`(L5) 분리를 코드로 옮겨 `distill_spec(source)`가
+`StyleProfile`을 낸다: `medium_style`(`2.5d_illustration`·`sharp_manga_color`·
+`ink_monochrome`·`watercolor`·`cel_shaded`) + `linework`(굵기·선색·외곽선
+강도·해칭) + `shading`(셀/부드러운 그라데이션/반실사/수채 번짐·하이라이트
+경도) + `contrast_lighting`(명암 대비·림라이트·그래픽 대비 톤) + 독립
+`palette`(dominant·shadow·accent `#RRGGBB` 리스트 — 오브젝트명 금지).
+빠진 축은 매체 프리셋 기본값으로 채우고 `preset_filled`·`evidence`에 기록한다.
+
+- **피사체·배경 오염 차단** — `validate_style_isolation(decl)`은 스타일
+  스펙·프롬프트 어디에든 장미(`rose`/`roses`/`장미`)·꽃(`flower`/`꽃`/`벚꽃`/
+  `cherry blossom`)·`face of`·`character name` 같은 배경 장식·구체 피사체가
+  섞이면 `style_subject_isolation` error로 막고, 규칙별 `fix` 제안·`fixes`
+  목록·`fixed_style_text`(오염 단어 제거 제안)를 함께 돌려준다. 단어 경계를
+  지켜 `delicate`·`prose` 같은 부분 문자열은 오탐하지 않는다.
+- **`live_action` 상호 배타** — 일러스트/2.5D 모드에서 `live_action` 프로젝트·
+  활성 프리셋 표식은 `style_live_action_exclusive`, 필름 그레인·광학 수차·
+  모공·부표면 산란·24fps 같은 실사 전용 어휘는
+  `style_live_action_contamination` error로 막는다. `live_action.py`의
+  `live_action_scope` 가드와 대칭이다(적용 안 된 `applied=False` 표식은 통과).
+- **컴팩트 표현 층 프롬프트** — `compile_style_prompt(profile)`은 "이 스타일"
+  로 바로 쓸 짧은 한 줄 문자열을 내고, `positive`에는 피사체 단어 0건을
+  보장한다(게이트 실패 시 `StyleIsolationError`). 기본으로
+  `negative: ...` 차단어 꼬리를 붙이며 `include_negative=False`로 끈다.
+- **선택적 픽셀 측정** — `extract_style_measurements(path)`는 Pillow가 있을
+  때만 대표 HEX(dominant/shadow/accent)·명암 대비(평균·표준편차·퍼센타일)·
+  채도 요약·엣지 밀도 근사치를 `[측정값]`(`evidence: measured`)으로 반환하고,
+  매체·선·명암 양식 해석은 값 없는 `estimates`의 `[추정/수동 확인]`으로
+  남긴다. Pillow 미설치·파일 없음·깨진 이미지는 예외 대신 명시적
+  `status: "skipped"` + `reason`.
+- **적용** — `apply_style_distill(spec, profile, mode="fill"|"append"|
+  "replace")`는 `apply_live_action_preset`과 같은 손실 기록 계약이며
+  `style_distill` 표식이 `compile_request` 출력까지 따라간다.
+
+```python
+import style_distill as sd
+profile = sd.distill_spec({"medium_style": "2.5d_illustration",
+                           "palette": {"dominant": ["#E8DCC8", "#D9C7B0"],
+                                       "shadow": ["#3A4A5C", "#2B3644"],
+                                       "accent": ["#E07A5F"]}})
+verdict = sd.validate_style_isolation(profile)   # passed True
+prompt = sd.compile_style_prompt(profile)        # positive 피사체 단어 0
+meas = sd.extract_style_measurements("ref.png")  # Pillow 없으면 skipped
 ```
 
 ### 캐릭터 고정 (`validate_character_lock`)
@@ -237,6 +285,7 @@ python3 test_stillgen.py   # 테스트 (외부 의존성 없음)
 python3 test_vector_body.py
 python3 test_skeleton_extract.py
 python3 test_live_action.py
+python3 test_style_distill.py
 ```
 
 ```python
@@ -301,6 +350,13 @@ verdict = sg.validate_request(spec, character_lock=lock,
 | `live_action_equipment_known` | warning | 효과 서술로 펼 수 없는 장비명 |
 | `live_action_asset_roles` | error | 얼굴·전신·장면·색상표 에셋 4역할(또는 `ref`) 누락 |
 | `live_action_palette_slots` / `live_action_palette_hex` | error | 주조·보조·그림자·하이라이트 색 슬롯 누락, `#RRGGBB` 형식 오류 |
+| `style_medium_style` | error | `medium_style` 미지·미선언 (5종 프리셋 밖) |
+| `style_linework_fields` / `style_shading_fields` / `style_contrast_fields` | error | 선·명암·대비·조명 필수 키 누락 |
+| `style_vocabulary` / `style_boolean_fields` | warning/error | 어휘집 밖 토큰(원문 출력), `hatching`·`graphic_tone` 불리언 아님 |
+| `style_palette_slots` / `style_palette_hex` | warning/error | dominant·shadow·accent 슬롯 비어 있음, `#RRGGBB` 아님(오브젝트명 포함) |
+| `style_subject_isolation` | error | 스타일 스펙·프롬프트에 배경 장식·구체 피사체 어휘 혼입 — `fix`·`fixed_style_text` 반환 |
+| `style_live_action_exclusive` / `style_live_action_contamination` | error | live_action 프로젝트·프리셋 표식과 상호 배타, 실사 전용 광학·질감 어휘 혼입 |
+| `style_evidence_tags` | error | 알 수 없는 증거 태그 |
 
 ## 한계 (정직한 상한)
 
@@ -315,6 +371,10 @@ verdict = sg.validate_request(spec, character_lock=lock,
   전용 도구에서는 좌표가 문구로 양자화되며 그 손실이 기록된다.
 - 임계값(뼈 비율 허용오차, 기본 조건 강도, share 구간 경계)은
   가정값이다. 실제 생성 결과로 보정된 값이 아니다.
+- `style_distill`의 차단은 어휘집 기반이다 — 알려진 배경 장식·구체
+  피사체·실사 어휘만 잡고, 어휘집 밖 구체 명사는 사람 검수가 필요하다.
+  픽셀 측정은 색·명암·채도·엣지 통계일 뿐 매체·선·셰이딩 판정이 아니다
+  (4비트 버킷 평균 HEX, sRGB 인코딩 luma, 엣지 임계 0.1은 가정값).
 
 ### 사람 접착 지점
 
@@ -327,6 +387,19 @@ verdict = sg.validate_request(spec, character_lock=lock,
    재생성 여부와 수정량 결정. 검출→재생성은 자동 루프가 아니다.
 
 ## 테스트 실측
+
+2026-12-22 로컬 실행: `python3 test_style_distill.py` → **124/124 passed,
+ALL PASS** (5종 매체 프리셋·부분 덮어쓰기와 `preset_filled`·증거 태그,
+장미/꽃/벚꽃/`cherry blossom`/`face of`/`character name`·한국어 오염 차단과
+`fix`·`fixed_style_text`, 단어 경계 오탐 방지, `live_action` 프로젝트·표식·
+어휘 상호 배타와 `PROMPT_BLOCK_KO` 차단·`live_action.py` 가드 대칭, 팔레트
+HEX/슬롯·구조·어휘·증거 판정, 컴팩트 ko/en 프롬프트·negative 꼬리·0건 보장·
+`StyleIsolationError`, 더미 RGB 이미지로 dominant/shadow/accent·명암·채도·
+엣지 밀도(평면 < 영역 < 체커보드)·리샘플·`skipped` 3종, apply 손실 기록·
+`compile_request` 표식 전달 포함). Pillow 없는 환경(`python3 -S`)에서
+**106/106 passed, 18 skipped, ALL PASS** (측정 테스트만 명시적 SKIP).
+기존 테스트 유지: `test_stillgen.py` 37/37 · `test_vector_body.py` 22/22 ·
+`test_skeleton_extract.py` 24/24 · `test_live_action.py` 45/45, ALL PASS.
 
 2026-12-21 로컬 실행: `python3 test_live_action.py` → **45/45 passed, ALL PASS**
 (opt-in 거부, 장비명→결상 효과 확장·미지 장비 partial 기록, 광학 결상 효과·
